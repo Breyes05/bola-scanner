@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: {interval: monthly}
+  - package-ecosystem: maven
+    directory: /scanner
+    schedule: {interval: monthly}
+  - package-ecosystem: maven
+    directory: /vulnerable-app
+    schedule: {interval: monthly}
+    # The vulnerable app is a fixed test target; only take patch and minor updates.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
