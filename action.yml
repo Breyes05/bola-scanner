@@ -1,0 +1,144 @@
+name: bola-scanner
+description: Find broken object level authorization (BOLA / IDOR) in an API from its OpenAPI spec and two test accounts.
+author: Breyes05
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  config:
+    description: Path to a bola.yml config file (auth, users, resource overrides).
+    required: false
+  spec:
+    description: OpenAPI spec file or URL. Overrides 'spec' in the config.
+    required: false
+  base-url:
+    description: API base URL. Defaults to the config's 'target', then the spec's first server.
+    required: false
+  owner:
+    description: "Owner account as user:password. Pass it from a secret."
+    required: false
+  other:
+    description: "Second account as user:password. Pass it from a secret."
+    required: false
+  login:
+    description: "Login request, e.g. 'POST /auth/login' (JSON body, token at $.token). Use the config file for anything else."
+    required: false
+  allow-writes:
+    description: Also test PUT/PATCH/DELETE and nested creates. These change data, so only use a disposable environment.
+    required: false
+    default: "false"
+  fail-on-leak:
+    description: Fail the step when a leak is found.
+    required: false
+    default: "true"
+  json:
+    description: Where to write the JSON report.
+    required: false
+    default: bola-report.json
+  sarif:
+    description: Where to write the SARIF report (for github/codeql-action/upload-sarif). Empty to skip.
+    required: false
+    default: bola-report.sarif
+  args:
+    description: Extra command-line arguments, separated by spaces.
+    required: false
+  java-version:
+    description: Java version used to build and run the scanner (21 or newer).
+    required: false
+    default: "21"
+
+outputs:
+  exit-code:
+    description: "Scanner exit code: 0 no leaks, 1 leak found, 2 error or invalid test."
+    value: ${{ steps.scan.outputs.exit-code }}
+  leaks:
+    description: Number of confirmed leaks.
+    value: ${{ steps.scan.outputs.leaks }}
+  json:
+    description: Path to the JSON report.
+    value: ${{ steps.scan.outputs.json }}
+  sarif:
+    description: Path to the SARIF report, if written.
+    value: ${{ steps.scan.outputs.sarif }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Java
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+
+    - name: Build bola-scanner
+      shell: bash
+      run: mvn -q -B -DskipTests -f "$GITHUB_ACTION_PATH/scanner/pom.xml" package
+
+    - name: Scan
+      id: scan
+      shell: bash
+      # Inputs arrive as environment variables, never pasted into the script, so they can't inject commands.
+      env:
+        IN_CONFIG: ${{ inputs.config }}
+        IN_SPEC: ${{ inputs.spec }}
+        IN_BASE_URL: ${{ inputs.base-url }}
+        IN_OWNER: ${{ inputs.owner }}
+        IN_OTHER: ${{ inputs.other }}
+        IN_LOGIN: ${{ inputs.login }}
+        IN_ALLOW_WRITES: ${{ inputs.allow-writes }}
+        IN_FAIL_ON_LEAK: ${{ inputs.fail-on-leak }}
+        IN_JSON: ${{ inputs.json }}
+        IN_SARIF: ${{ inputs.sarif }}
+        IN_ARGS: ${{ inputs.args }}
+      run: |
+        args=()
+        [[ -n "$IN_CONFIG" ]]   && args+=(--config "$IN_CONFIG")
+        [[ -n "$IN_SPEC" ]]     && args+=(--spec "$IN_SPEC")
+        [[ -n "$IN_BASE_URL" ]] && args+=(--base-url "$IN_BASE_URL")
+        [[ -n "$IN_OWNER" ]]    && args+=(--owner "$IN_OWNER")
+        [[ -n "$IN_OTHER" ]]    && args+=(--other "$IN_OTHER")
+        [[ -n "$IN_LOGIN" ]]    && args+=(--login "$IN_LOGIN")
+        [[ "$IN_ALLOW_WRITES" == "true" ]] && args+=(--allow-writes)
+        args+=(--json "$IN_JSON")
+        [[ -n "$IN_SARIF" ]]    && args+=(--sarif "$IN_SARIF")
+        if [[ -n "$IN_ARGS" ]]; then
+          read -r -a extra <<< "$IN_ARGS"
+          args+=("${extra[@]}")
+        fi
+
+        set +e
+        java -jar "$GITHUB_ACTION_PATH/scanner/target/bola-scanner.jar" "${args[@]}" | tee bola-output.txt
+        code=${PIPESTATUS[0]}
+        set -e
+
+        leaks=0
+        if [[ -f "$IN_JSON" ]]; then
+          leaks=$(jq '.summary.leaks' "$IN_JSON")
+        fi
+        {
+          echo "exit-code=$code"
+          echo "leaks=$leaks"
+          echo "json=$IN_JSON"
+          if [[ -n "$IN_SARIF" && -f "$IN_SARIF" ]]; then echo "sarif=$IN_SARIF"; fi
+        } >> "$GITHUB_OUTPUT"
+
+        {
+          echo "### bola-scanner"
+          if [[ -f "$IN_JSON" ]]; then
+            jq -r '.summary | "**\(.leaks) leak(s)**, \(.review) to review, \(.invalid) invalid, \(.safe) safe, \(.untested) endpoint(s) not tested"' "$IN_JSON"
+            echo
+            jq -r '.results[] | select(.classification.verdict == "LEAK") | "- `\(.endpoint)`: \(.classification.reason)"' "$IN_JSON"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        if [[ $code -eq 2 ]]; then
+          echo "::error::bola-scanner couldn't complete a valid scan (exit code 2). See the output above."
+          exit 2
+        fi
+        if [[ $code -eq 1 ]]; then
+          echo "::warning::bola-scanner found $leaks broken object level authorization issue(s)."
+          if [[ "$IN_FAIL_ON_LEAK" == "true" ]]; then
+            exit 1
+          fi
+        fi

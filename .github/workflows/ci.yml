@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Scanner
+        run: mvn -B verify
+        working-directory: scanner
+      - name: Vulnerable app
+        run: mvn -B verify
+        working-directory: vulnerable-app
+
+  benchmark:
+    name: Benchmark (planted flaws must be found exactly)
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run end-to-end benchmark
+        run: scripts/e2e.sh --build
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-reports
+          path: target/e2e/
+          if-no-files-found: ignore
+
+  action:
+    name: GitHub Action against the vulnerable app
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Start the vulnerable app
+        run: |
+          (cd vulnerable-app && mvn -q -B -DskipTests package)
+          java -jar vulnerable-app/target/vulnerable-app-0.1.0.jar > app.log 2>&1 &
+          for _ in $(seq 1 120); do
+            curl -sf -o /dev/null http://localhost:8080/v3/api-docs && exit 0
+            sleep 0.5
+          done
+          cat app.log
+          exit 1
+
+      - name: Scan with the action in this repo
+        id: bola
+        uses: ./
+        with:
+          config: examples/vulnerable-app.bola.yml
+          allow-writes: "true"
+          fail-on-leak: "false" # the flaws are planted; the next step checks they were all found
+
+      - name: Expect exactly the planted flaws
+        env:
+          LEAKS: ${{ steps.bola.outputs.leaks }}
+          EXIT_CODE: ${{ steps.bola.outputs.exit-code }}
+        run: |
+          echo "leaks=$LEAKS exit-code=$EXIT_CODE"
+          test "$LEAKS" = "4"
+          test "$EXIT_CODE" = "1"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: action-reports
+          path: |
+            bola-report.json
+            bola-report.sarif
+
+      # Code scanning on private repositories needs GitHub Advanced Security, so upload only when public.
+      - name: Upload SARIF to code scanning
+        if: ${{ !github.event.repository.private }}
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: bola-report.sarif
+          category: bola-scanner-demo
