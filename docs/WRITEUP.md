@@ -127,33 +127,61 @@ FastAPI logins send form fields, not JSON (now supported), and FastAPI marks opt
 
 [crAPI](https://github.com/OWASP/crAPI) is OWASP's intentionally vulnerable car-services API:
 identity, community forum and shop services, 44 operations. I ran v1.1.6 locally in Docker and
-scanned it with a config containing **only how to log in**, no hints about where the flaws are.
+scanned it twice.
 
-**Baseline result: 2 checks, both flagged as leaks, 10 endpoints not tested.**
+**Run 1, the baseline: only how to log in.** No hints about where the flaws are.
 
-The two flags are honest under the scanner's rules but almost certainly **false positives in
-context**: the community forum's posts and the shop's product catalog. Bob can read a post Alice
-wrote, which is the point of a forum. The scanner assumes every object belongs to one user, and
-some objects are shared by design. That suggests the next feature: a way to mark a resource as
-shared, so it's checked against anonymous access only. Telling the two cases apart takes business
-knowledge the spec doesn't contain.
+The scanner flagged two leaks, and both were **false positives in context**: the community forum's
+posts and the shop's product catalog. Bob can read a post Alice wrote, which is the point of a
+forum. The scanner assumed every object belongs to one user, and some objects are shared by design.
 
-The ten untested endpoints explain why crAPI's best-known access-control flaws weren't reached:
+Ten endpoints weren't tested, and they explain why crAPI's best-known access-control flaws weren't
+reached:
 
-- **Objects the scanner can't create.** Vehicles are added with a code that arrives by email, so
-  the scanner has no way to create its own test vehicle, and the vehicle endpoints were never linked.
-- **IDs outside the path.** Some crAPI endpoints take the object's ID as a query parameter. The
-  scanner only substitutes IDs in path segments.
+- **Objects the scanner can't create.** Vehicles are added with a code that arrives by email, so the
+  scanner had no way to create its own test vehicle.
+- **IDs outside the path.** Mechanic reports are read with the ID as a query parameter, and the
+  report's ID only comes back inside a link.
 - **Bodies it can't build.** Video upload needs a file (multipart, not JSON), and the order create
   request has no text field to hold a marker.
 
-So the baseline says the scanner is **accurate about what it tests, and honest about what it
-doesn't**. On a realistic API it tests too little. The obvious way to improve coverage is to teach
-the scanner crAPI's specific shapes, which risks building a crAPI solver rather than a general tool.
-My plan is to add the general features (IDs in query strings, and testing existing objects found
-through list endpoints instead of only creating new ones), re-scan, and report both runs side by
-side so it's clear which detections came from new features. That follow-up is the next piece of
-work.
+So the baseline said the scanner was accurate about what it tested, but on a realistic API it
+tested too little.
+
+**Run 2, the follow-up: general features, plus what a person would tell it.** The obvious way to
+raise coverage is to teach the scanner crAPI's specific shapes, which would build a crAPI solver
+rather than a general tool. Instead I added features that apply to any API, and put the crAPI
+knowledge in a config file:
+
+- `shared: true` for resources meant to be visible to every logged-in user. For those, only
+  anonymous access counts as a leak, and writes stay owner-only.
+- `existing`: when the scanner can't create an object, it reads the owner's own (here, Alice's
+  registered vehicle) and uses a distinctive value from it as the marker. I chose the vehicle's
+  latitude, which is exactly the data a leak would expose. Writes are never tested on existing
+  objects, because the scanner can't recreate what it would destroy.
+- IDs in query strings (`GET /reports?report_id={id}`), an `idPattern` regex for IDs inside links,
+  fixed `body` values for fields the scanner can't invent, and using the spec's request examples as
+  the base for generated bodies.
+
+| | baseline | follow-up |
+|---|---|---|
+| checks | 2 | 3 |
+| leaks reported | 2 | 1 |
+| false alarms | 2 | 0 |
+| real flaws confirmed | 0 | 1 |
+| endpoints not tested | 10 | 11 |
+
+The confirmed flaw is the vehicle-location endpoint: Bob asks for Alice's vehicle by its ID and gets
+her car's GPS position back. The evidence is Alice's own latitude in Bob's response. Both false
+alarms became SAFE, with the forum and catalog still checked for anonymous access.
+
+Mechanic reports are still not tested, and the reason is worth recording. The config now links them
+correctly, but creating one requires a callback URL, and the example in crAPI's spec points it at
+an address that doesn't resolve inside its Docker deployment, so crAPI rejects the request. I chose
+not to point that callback field anywhere else myself. The query-string and link-ID features they
+would have exercised are covered by unit tests instead. The "not tested" count went up by one
+because two newly linked endpoints are now listed with that reason, while the vehicle endpoint moved
+into the tested column.
 
 ## What I learned
 
@@ -164,19 +192,30 @@ work.
   gaps that weren't visible on an API designed around the tool's assumptions.
 - **"Not tested" is a feature.** The most useful lines in the crAPI report are the ten endpoints it
   couldn't test and why. That's what turns "0 findings" into something you can trust or act on.
-- **Ownership isn't in the spec.** The forum false positives aren't a bug in the scanner's logic;
-  they're the limit of what can be inferred from an OpenAPI file. Some business context has to come
-  from a person.
+- **Ownership isn't in the spec.** The forum false positives weren't a bug in the scanner's logic;
+  they were the limit of what can be inferred from an OpenAPI file. The fix was to make it easy for
+  a person to supply that context (`shared: true`), not to guess.
+- **General features over target-specific tricks.** Every capability added for crAPI works on any
+  API, and the crAPI-specific knowledge lives in a config file anyone can read. That keeps the
+  results honest about what the tool knows and what a person told it.
 
 ## Limitations
 
-- IDs are substituted in path parameters only, not query strings or bodies.
-- JSON request bodies only, and the marker must go in a top-level text field that the API echoes back.
+- JSON request bodies only (no multipart), and the marker must go in a top-level text field that the
+  API echoes back.
+- Existing objects are only read, never written.
 - If a new object isn't on the first page of a paginated list, that list check reports INVALID.
 - Test objects created as the owner aren't cleaned up.
 - Tokens must last for the whole scan (no refresh).
 - Two users with the same role. Checking whether a normal user can call admin functions (BFLA,
   OWASP API #5) is a different problem.
+
+## What's next
+
+The original plan included static analysis: reading Spring code to flag endpoints with no visible
+ownership check. I've left it as future work. The dynamic scanner's confirmed findings would make a
+good answer key for measuring such a tool, so the two would fit together well, but the scanner is
+the part that proves things.
 
 ## Related work
 
@@ -196,5 +235,5 @@ java -jar vulnerable-app/target/vulnerable-app-0.1.0.jar &
 java -jar scanner/target/bola-scanner.jar --config examples/vulnerable-app.bola.yml --allow-writes
 ```
 
-Or in GitHub Actions with `uses: Breyes05/bola-scanner@main`, which uploads its findings to the
-Security tab as SARIF. Details are in the [README](../README.md).
+Or in GitHub Actions with `uses: Breyes05/bola-scanner@v1`, which writes SARIF for GitHub's
+Security tab. Details are in the [README](../README.md).
