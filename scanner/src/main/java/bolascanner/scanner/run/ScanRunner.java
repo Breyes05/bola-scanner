@@ -84,8 +84,16 @@ public final class ScanRunner {
                 guarded(e, () -> {
                     switch (e.method()) {
                         case "GET" -> checkRead(r, e, object);
-                        case "PUT", "PATCH" -> ifWritesAllowed(e, () -> checkUpdate(r, e));
-                        case "DELETE" -> ifWritesAllowed(e, () -> checkDelete(r, e));
+                        case "PUT", "PATCH", "DELETE" -> {
+                            if (r.existing() != null) {
+                                untested.add(new Untested(e.key(),
+                                        "writes aren't tested on existing objects: the scanner can't recreate them"));
+                            } else if (e.method().equals("DELETE")) {
+                                ifWritesAllowed(e, () -> checkDelete(r, e));
+                            } else {
+                                ifWritesAllowed(e, () -> checkUpdate(r, e));
+                            }
+                        }
                         default -> { }
                     }
                 });
@@ -103,12 +111,12 @@ public final class ScanRunner {
     // ------------------------------------------------------------------ reads
 
     private void checkRead(Resource r, Endpoint e, Created object) throws IOException, InterruptedException {
-        String path = Endpoint.fill(e.path(), object.pathValues()) + query(e);
+        String path = itemPath(e, object.ancestorIds(), object.id());
         readThreeWays(r, CheckKind.READ, e, path, object.marker());
     }
 
     private void checkList(Resource r, Endpoint e, Created object) throws IOException, InterruptedException {
-        String path = Endpoint.fill(e.path(), object.ancestorIds()) + query(e);
+        String path = Endpoint.fill(e.path(), object.ancestorIds()) + query(e, null);
         readThreeWays(r, CheckKind.LIST, e, path, object.marker());
     }
 
@@ -120,7 +128,7 @@ public final class ScanRunner {
         Access oa = Access.ofBody(o.body(), marker);
         Access ba = Access.ofBody(b.body(), marker);
         Access aa = Access.ofBody(a.body(), marker);
-        Classification c = Classifier.classify(kind, oa, ba, aa);
+        Classification c = Classifier.classify(kind, oa, ba, aa, r.shared());
 
         HttpResult proof = switch (c.verdict()) {
             case LEAK -> ba == Access.GRANTED ? b : a;
@@ -147,21 +155,21 @@ public final class ScanRunner {
                 .orElseThrow(() -> new SetupException("no string field in the request body can carry the marker"));
 
         Created object = create(r, true);
-        String path = Endpoint.fill(e.path(), object.pathValues()) + query(e);
-        String verifyPath = Endpoint.fill(verify.path(), object.pathValues()) + query(verify);
+        String path = itemPath(e, object.ancestorIds(), object.id());
+        String verifyPath = itemPath(verify, object.ancestorIds(), object.id());
 
-        Attempt b = updateAttempt(e, path, verifyPath, other, schema, field);
-        Attempt a = updateAttempt(e, path, verifyPath, Identity.ANONYMOUS, schema, field);
-        Attempt o = updateAttempt(e, path, verifyPath, owner, schema, field); // control: must work for the owner
+        Attempt b = updateAttempt(r, e, path, verifyPath, other, schema, field);
+        Attempt a = updateAttempt(r, e, path, verifyPath, Identity.ANONYMOUS, schema, field);
+        Attempt o = updateAttempt(r, e, path, verifyPath, owner, schema, field); // control: must work for the owner
 
         recordWrite(r, CheckKind.UPDATE, e, o, b, a,
                 "afterwards " + owner.name() + "'s " + verify.key() + " returned the marker written by %s");
     }
 
-    private Attempt updateAttempt(Endpoint e, String path, String verifyPath, Identity as, Schema<?> schema,
-            String field) throws IOException, InterruptedException {
+    private Attempt updateAttempt(Resource r, Endpoint e, String path, String verifyPath, Identity as,
+            Schema<?> schema, String field) throws IOException, InterruptedException {
         String marker = Marker.next();
-        String body = json.writeValueAsString(values.body(schema, field, marker));
+        String body = json.writeValueAsString(body(r, e, schema, field, marker));
         HttpResult request = send(e.method(), path, as, body);
         HttpResult check = send("GET", verifyPath, owner, null);
         return new Attempt(request, Access.ofBody(check.body(), marker));
@@ -182,8 +190,8 @@ public final class ScanRunner {
     private Attempt deleteAttempt(Resource r, Endpoint e, Endpoint verify, Identity as)
             throws IOException, InterruptedException, SetupException {
         Created object = create(r, true);
-        String path = Endpoint.fill(e.path(), object.pathValues()) + query(e);
-        String verifyPath = Endpoint.fill(verify.path(), object.pathValues()) + query(verify);
+        String path = itemPath(e, object.ancestorIds(), object.id());
+        String verifyPath = itemPath(verify, object.ancestorIds(), object.id());
 
         HttpResult before = send("GET", verifyPath, owner, null);
         if (Access.ofBody(before.body(), object.marker()) != Access.GRANTED) {
@@ -214,7 +222,7 @@ public final class ScanRunner {
         }
 
         List<String> ancestorIds = ancestorIds(r);
-        String path = Endpoint.fill(create.path(), ancestorIds) + query(create);
+        String path = Endpoint.fill(create.path(), ancestorIds) + query(create, null);
 
         Attempt b = createAttempt(r, create, path, ancestorIds, other, schema, field, list, read);
         Attempt a = createAttempt(r, create, path, ancestorIds, Identity.ANONYMOUS, schema, field, list, read);
@@ -229,18 +237,16 @@ public final class ScanRunner {
             Schema<?> schema, String field, Optional<Endpoint> list, Optional<Endpoint> read)
             throws IOException, InterruptedException {
         String marker = Marker.next();
-        HttpResult request = send("POST", path, as, json.writeValueAsString(values.body(schema, field, marker)));
+        HttpResult request = send("POST", path, as, json.writeValueAsString(body(r, create, schema, field, marker)));
         HttpResult check;
         if (list.isPresent()) {
-            check = send("GET", Endpoint.fill(list.get().path(), ancestorIds) + query(list.get()), owner, null);
+            check = send("GET", Endpoint.fill(list.get().path(), ancestorIds) + query(list.get(), null), owner, null);
         } else {
             Optional<String> id = request.isSuccess() ? findId(r, request) : Optional.empty();
             if (id.isEmpty()) {
                 return new Attempt(request, Access.DENIED);
             }
-            List<String> values = new ArrayList<>(ancestorIds);
-            values.add(id.get());
-            check = send("GET", Endpoint.fill(read.get().path(), values) + query(read.get()), owner, null);
+            check = send("GET", itemPath(read.get(), ancestorIds, id.get()), owner, null);
         }
         return new Attempt(request, Access.ofBody(check.body(), marker));
     }
@@ -250,7 +256,7 @@ public final class ScanRunner {
 
     private void recordWrite(Resource r, CheckKind kind, Endpoint e, Attempt o, Attempt b, Attempt a,
             String evidenceTemplate) {
-        Classification c = Classifier.classify(kind, o.access(), b.access(), a.access());
+        Classification c = Classifier.classify(kind, o.access(), b.access(), a.access(), r.shared());
         HttpResult proof = switch (c.verdict()) {
             case LEAK -> b.access() == Access.GRANTED ? b.request() : a.request();
             case INVALID -> o.request();
@@ -264,6 +270,10 @@ public final class ScanRunner {
         };
         record(r, kind, e, Observation.of(o.request(), o.access()), Observation.of(b.request(), b.access()),
                 Observation.of(a.request(), a.access()), c, proof, evidence);
+    }
+
+    private JsonNode body(Resource r, Endpoint e, Schema<?> schema, String field, String marker) {
+        return values.body(schema, e.requestBodyExample().orElse(null), r.bodyOverrides(), field, marker);
     }
 
     /** Prefer a GET on the same path; otherwise any GET on one object of this resource. */
@@ -285,6 +295,9 @@ public final class ScanRunner {
     }
 
     private Created create(Resource r, boolean needMarker) throws IOException, InterruptedException, SetupException {
+        if (r.existing() != null) {
+            return findExisting(r);
+        }
         List<String> ancestorIds = ancestorIds(r);
         String marker = Marker.next();
         String body = null;
@@ -295,12 +308,12 @@ public final class ScanRunner {
                 throw new SetupException("no string field in " + r.create().key()
                         + " can carry the marker (set resources." + r.name() + ".markerField)");
             }
-            body = json.writeValueAsString(values.body(schema.get(), field.orElse(null), marker));
+            body = json.writeValueAsString(body(r, r.create(), schema.get(), field.orElse(null), marker));
         } else if (needMarker) {
             throw new SetupException(r.create().key() + " has no JSON request body to carry the marker");
         }
 
-        String path = Endpoint.fill(r.create().path(), ancestorIds) + query(r.create());
+        String path = Endpoint.fill(r.create().path(), ancestorIds) + query(r.create(), null);
         HttpResult response = send("POST", path, owner, body);
         if (!response.isSuccess()) {
             throw new SetupException(r.create().key() + " as " + owner.name() + " returned HTTP "
@@ -310,6 +323,35 @@ public final class ScanRunner {
                 "couldn't find the new object's ID in the " + r.create().key() + " response (set resources."
                         + r.name() + ".id to a JSON path such as $.id)"));
         return new Created(id, ancestorIds, marker);
+    }
+
+    /** Minimum length for a marker taken from existing data, so it can't match by coincidence. */
+    static final int MIN_EXISTING_MARKER = 8;
+
+    /** The owner's existing object: its ID and a distinctive value from it, read from a request the owner sends. */
+    private Created findExisting(Resource r) throws IOException, InterruptedException, SetupException {
+        String[] request = r.existing().request().trim().split("\\s+", 2);
+        HttpResult response = send(request[0].toUpperCase(), request[1], owner, null);
+        if (!response.isSuccess()) {
+            throw new SetupException(r.existing().request() + " as " + owner.name() + " returned HTTP "
+                    + response.status() + ": " + response.bodySnippet());
+        }
+        JsonNode body;
+        try {
+            body = json.readTree(response.body());
+        } catch (IOException e) {
+            throw new SetupException(r.existing().request() + " didn't return JSON");
+        }
+        String id = JsonPath.compile(r.existing().id()).read(body).filter(JsonNode::isValueNode).map(JsonNode::asText)
+                .orElseThrow(() -> new SetupException("no ID at " + r.existing().id() + " in " + r.existing().request()
+                        + " (does the owner have one of these objects?)"));
+        String marker = JsonPath.compile(r.existing().marker()).read(body).filter(JsonNode::isValueNode).map(JsonNode::asText)
+                .orElseThrow(() -> new SetupException("no value at " + r.existing().marker() + " in " + r.existing().request()));
+        if (marker.length() < MIN_EXISTING_MARKER) {
+            throw new SetupException("the value at " + r.existing().marker() + " is too short to identify the object ("
+                    + marker.length() + " characters, need " + MIN_EXISTING_MARKER + ")");
+        }
+        return new Created(id, List.of(), marker);
     }
 
     private List<String> ancestorIds(Resource r) throws IOException, InterruptedException, SetupException {
@@ -338,12 +380,15 @@ public final class ScanRunner {
                 for (String p : paths) {
                     Optional<JsonNode> node = JsonPath.compile(p).read(body);
                     if (node.isPresent() && node.get().isValueNode()) {
-                        return Optional.of(node.get().asText());
+                        return applyIdPattern(r, node.get().asText());
                     }
                 }
                 if (r.idPath() != null) {
                     return Optional.empty();
                 }
+            }
+            if (r.idPattern() != null && r.idPath() == null) {
+                return applyIdPattern(r, response.body());
             }
         } catch (IOException e) {
             // not JSON; fall through to the Location header
@@ -352,6 +397,15 @@ public final class ScanRunner {
             String trimmed = loc.endsWith("/") ? loc.substring(0, loc.length() - 1) : loc;
             return trimmed.substring(trimmed.lastIndexOf('/') + 1);
         }).filter(s -> !s.isBlank());
+    }
+
+    /** With an idPattern, the ID is its first group; without one, the value itself. */
+    private static Optional<String> applyIdPattern(Resource r, String value) {
+        if (r.idPattern() == null) {
+            return Optional.of(value);
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(r.idPattern()).matcher(value == null ? "" : value);
+        return m.find() && m.group(1) != null && !m.group(1).isBlank() ? Optional.of(m.group(1)) : Optional.empty();
     }
 
     private static String singular(String resourceName) {
@@ -363,9 +417,23 @@ public final class ScanRunner {
         return values.markerField(schema, r.markerField(), Marker.LENGTH);
     }
 
-    /** "?a=1&b=x" for the endpoint's required query parameters, or "". */
-    private String query(Endpoint e) {
+    /** The filled-in path of one object: ancestors' IDs in the path, the object's ID in the path or query. */
+    private String itemPath(Endpoint e, List<String> ancestorIds, String id) {
+        if (e.idQueryParam() != null) {
+            return Endpoint.fill(e.path(), ancestorIds) + query(e, id);
+        }
+        List<String> values = new ArrayList<>(ancestorIds);
+        values.add(id);
+        return Endpoint.fill(e.path(), values) + query(e, null);
+    }
+
+    /** "?id=7&a=1" for the endpoint's ID query parameter (when {@code id} is given) and required ones, or "". */
+    private String query(Endpoint e, String id) {
         StringBuilder sb = new StringBuilder();
+        if (id != null && e.idQueryParam() != null) {
+            sb.append('?').append(URLEncoder.encode(e.idQueryParam(), StandardCharsets.UTF_8)).append('=')
+                    .append(URLEncoder.encode(id, StandardCharsets.UTF_8));
+        }
         for (Parameter p : e.requiredQueryParams()) {
             JsonNode value = values.generate(p.getSchema());
             sb.append(sb.isEmpty() ? '?' : '&')

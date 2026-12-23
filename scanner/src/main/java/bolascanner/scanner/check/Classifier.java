@@ -16,6 +16,10 @@ import static bolascanner.scanner.check.Access.GRANTED;
  * DENIED   any      any         INVALID
  * </pre>
  *
+ * <p>A resource marked {@code shared} (forum posts, a product catalog) is meant to be visible to every
+ * logged-in user, so for reads another user seeing it is SAFE and only anonymous access is a LEAK.
+ * Writes to shared resources are still owner-only.
+ *
  * <p>Writes (UPDATE, DELETE, CREATE) have no REVIEW row. Public read access is common and often
  * intended. Letting anyone change someone else's data almost never is, so any non-owner write is a leak.
  */
@@ -25,12 +29,29 @@ public final class Classifier {
     }
 
     public static Classification classify(CheckKind kind, Access owner, Access other, Access anonymous) {
+        return classify(kind, owner, other, anonymous, false);
+    }
+
+    public static Classification classify(CheckKind kind, Access owner, Access other, Access anonymous,
+            boolean shared) {
         if (owner == DENIED) {
             return new Classification(Verdict.INVALID, kind.isWrite()
                     ? "the owner's own " + kind.name().toLowerCase() + " didn't take effect, so this test proves nothing"
                     : "the owner could not read their own object, so this test proves nothing");
         }
-        return kind.isWrite() ? classifyWrite(kind, other, anonymous) : classifyRead(kind, other, anonymous);
+        if (kind.isWrite()) {
+            return classifyWrite(kind, other, anonymous);
+        }
+        return shared ? classifySharedRead(kind, anonymous) : classifyRead(kind, other, anonymous);
+    }
+
+    private static Classification classifySharedRead(CheckKind kind, Access anonymous) {
+        String what = kind == CheckKind.LIST ? "this list" : "the object";
+        if (anonymous == GRANTED) {
+            return new Classification(Verdict.LEAK,
+                    "anonymous callers can see " + what + ", which is shared with logged-in users only");
+        }
+        return new Classification(Verdict.SAFE, "shared by design: logged-in users can see it, anonymous callers can't");
     }
 
     private static Classification classifyRead(CheckKind kind, Access other, Access anonymous) {

@@ -109,14 +109,29 @@ public final class ApiSpec {
                 .findFirst();
     }
 
-    /** Parses "GET /invoices/{id}" and looks it up. */
+    /**
+     * Parses "GET /invoices/{id}" and looks it up. "GET /reports?report_id={id}" names an endpoint whose
+     * object ID is sent as the {@code report_id} query parameter.
+     */
     public Endpoint require(String key) {
         String[] parts = key.trim().split("\\s+", 2);
         if (parts.length != 2) {
             throw new IllegalArgumentException("endpoint must look like 'METHOD /path': " + key);
         }
-        return find(parts[0], parts[1]).orElseThrow(
+        String path = parts[1];
+        String idQuery = null;
+        int q = path.indexOf('?');
+        if (q >= 0) {
+            String query = path.substring(q + 1);
+            path = path.substring(0, q);
+            if (!query.matches("[A-Za-z0-9_.\\-\\[\\]]+=\\{id}")) {
+                throw new IllegalArgumentException("the query part must look like 'name={id}': " + key);
+            }
+            idQuery = query.substring(0, query.indexOf('='));
+        }
+        Endpoint e = find(parts[0], path).orElseThrow(
                 () -> new IllegalArgumentException("endpoint not found in the spec: " + key));
+        return idQuery == null ? e : e.withIdQueryParam(idQuery);
     }
 
     /** The first absolute server URL in the spec, if any. */

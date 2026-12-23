@@ -96,6 +96,34 @@ class ValueGeneratorTest {
     }
 
     @Test
+    void mediaTypeExampleIsTheBaseThenOverridesThenMarker() {
+        ApiSpec spec = ApiSpec.parse("""
+                openapi: 3.0.1
+                info: {title: t, version: '1'}
+                paths:
+                  /r:
+                    post:
+                      requestBody:
+                        content:
+                          application/json:
+                            schema:
+                              type: object
+                              properties:
+                                callback: {type: string}
+                                vin: {type: string}
+                                details: {type: string}
+                            example: {callback: "http://localhost/hook", vin: "EXAMPLEVIN", details: "hi"}
+                      responses: {'201': {description: ok}}
+                """);
+        Endpoint e = spec.require("POST /r");
+        JsonNode body = gen.body(e.requestBodySchema().orElseThrow(), e.requestBodyExample().orElseThrow(),
+                java.util.Map.of("vin", com.fasterxml.jackson.databind.node.TextNode.valueOf("REALVIN")), "details", "bola-x");
+        assertEquals("http://localhost/hook", body.get("callback").asText(), "valid example values are kept");
+        assertEquals("REALVIN", body.get("vin").asText(), "config overrides win over the example");
+        assertEquals("bola-x", body.get("details").asText(), "the marker wins over both");
+    }
+
+    @Test
     void bodyPlacesTheMarker() {
         JsonNode body = gen.body(thing, "summary", "bola-0123456789ab");
         assertEquals("bola-0123456789ab", body.get("summary").asText());

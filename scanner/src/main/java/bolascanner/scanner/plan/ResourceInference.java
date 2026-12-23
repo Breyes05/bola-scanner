@@ -50,10 +50,11 @@ public final class ResourceInference {
 
         Map<String, String> unresolved = new LinkedHashMap<>(); // resource name -> reason
         linkParents(byCreate.values(), unresolved);
-        applyOverrides(byCreate, unresolved);
+        List<Resource> existing = applyOverrides(byCreate, unresolved);
 
         List<Untested> untested = new ArrayList<>();
         List<Resource> resources = new ArrayList<>(byCreate.values());
+        resources.addAll(existing);
         resources.sort(Comparator.comparingInt(Resource::depth).thenComparing(Resource::name));
 
         // A resource whose parent can't be created can't be tested, nor can its children.
@@ -64,7 +65,7 @@ public final class ResourceInference {
             if (reason == null && r.parent() != null && dropped.contains(r.parent())) {
                 reason = "its parent resource '" + r.parent().name() + "' can't be tested";
             }
-            if (reason == null && r.create().pathParams().size() != r.depth()) {
+            if (reason == null && r.create() != null && r.create().pathParams().size() != r.depth()) {
                 reason = "the create path's parameters don't match its parent chain (" + r.depth() + " expected)";
             }
             if (reason != null) {
@@ -108,9 +109,13 @@ public final class ResourceInference {
 
     private static void linkParents(Iterable<Resource> resources, Map<String, String> unresolved) {
         Map<String, Resource> byItemPattern = new LinkedHashMap<>();
-        resources.forEach(r -> byItemPattern.put(r.itemPathPattern(), r));
+        resources.forEach(r -> {
+            if (r.itemPathPattern() != null) {
+                byItemPattern.put(r.itemPathPattern(), r);
+            }
+        });
         for (Resource r : resources) {
-            if (r.create().pathParams().isEmpty()) {
+            if (r.create() == null || r.create().pathParams().isEmpty()) {
                 continue;
             }
             String collection = r.create().normalizedPath();
@@ -127,9 +132,11 @@ public final class ResourceInference {
 
     // ------------------------------------------------------------------ config
 
-    private void applyOverrides(Map<Endpoint, Resource> byCreate, Map<String, String> unresolved) {
+    /** Applies the config's resource settings. Returns the resources made from {@code existing} objects. */
+    private List<Resource> applyOverrides(Map<Endpoint, Resource> byCreate, Map<String, String> unresolved) {
         Map<String, Resource> byName = new LinkedHashMap<>();
         byCreate.values().forEach(r -> byName.put(r.name(), r));
+        List<Resource> existingResources = new ArrayList<>();
 
         // First pass: find or create each overridden resource, so parents can refer to any of them.
         Map<String, Resource> overridden = new LinkedHashMap<>();
@@ -137,7 +144,21 @@ public final class ResourceInference {
             String name = entry.getKey();
             ScanConfig.ResourceOverride o = entry.getValue();
             Resource r;
-            if (o.create() != null) {
+            if (o.existing() != null) {
+                if (o.create() != null) {
+                    throw new IllegalArgumentException("resources." + name + ": use either 'create' or 'existing', not both");
+                }
+                ScanConfig.Existing ex = o.existing();
+                if (ex.request() == null || ex.id() == null || ex.marker() == null) {
+                    throw new IllegalArgumentException("resources." + name + ".existing needs request, id and marker");
+                }
+                Endpoint discovery = spec.require(ex.request());
+                if (!discovery.pathParams().isEmpty()) {
+                    throw new IllegalArgumentException("resources." + name + ".existing.request can't have path parameters: " + ex.request());
+                }
+                r = new Resource(name, ex);
+                existingResources.add(r);
+            } else if (o.create() != null) {
                 Endpoint create = spec.require(o.create());
                 if (!create.method().equals("POST")) {
                     throw new IllegalArgumentException("resources." + name + ".create must be a POST: " + o.create());
@@ -168,6 +189,25 @@ public final class ResourceInference {
             if (o.markerField() != null) {
                 r.setMarkerField(o.markerField());
             }
+            if (o.idPattern() != null) {
+                try {
+                    if (java.util.regex.Pattern.compile(o.idPattern()).matcher("").groupCount() < 1) {
+                        throw new IllegalArgumentException("resources." + entry.getKey() + ".idPattern needs a (group) around the ID");
+                    }
+                } catch (java.util.regex.PatternSyntaxException ex) {
+                    throw new IllegalArgumentException("resources." + entry.getKey() + ".idPattern isn't a valid regex: " + ex.getDescription());
+                }
+                r.setIdPattern(o.idPattern());
+            }
+            if (!o.body().isEmpty()) {
+                r.setBodyOverrides(o.body());
+            }
+            if (Boolean.TRUE.equals(o.shared())) {
+                r.setShared(true);
+            }
+            if (o.parent() != null && r.existing() != null) {
+                throw new IllegalArgumentException("resources." + entry.getKey() + ": 'parent' isn't supported for existing objects");
+            }
             if (o.parent() != null) {
                 Resource parent = byName.get(o.parent());
                 if (parent == null) {
@@ -188,7 +228,13 @@ public final class ResourceInference {
             for (String key : config.resources().get(entry.getKey()).endpoints()) {
                 Endpoint e = spec.require(key);
                 int params = e.pathParams().size();
-                if (ITEM_METHODS.contains(e.method()) && params == r.depth() + 1) {
+                if (e.idQueryParam() != null) {
+                    if (!ITEM_METHODS.contains(e.method()) || params != r.depth()) {
+                        throw new IllegalArgumentException("resources." + entry.getKey() + ".endpoints: " + key
+                                + " doesn't fit: with the ID in the query, it needs " + r.depth() + " path parameter(s)");
+                    }
+                    r.addItem(e);
+                } else if (ITEM_METHODS.contains(e.method()) && params == r.depth() + 1) {
                     r.addItem(e);
                 } else if (e.method().equals("GET") && params == r.depth()) {
                     r.addList(e);
@@ -199,13 +245,14 @@ public final class ResourceInference {
                 }
             }
         }
+        return existingResources;
     }
 
     private void applySkips(List<Resource> resources, List<Untested> untested) {
         for (String key : config.skip()) {
             Endpoint e = spec.require(key);
             for (Resource r : new ArrayList<>(resources)) {
-                if (r.create().equals(e)) {
+                if (e.equals(r.create())) {
                     resources.remove(r);
                     for (Endpoint each : r.allEndpoints()) {
                         untested.add(new Untested(each.key(),
@@ -222,7 +269,7 @@ public final class ResourceInference {
     private static void removeParamCountMismatches(List<Resource> resources, List<Untested> untested) {
         for (Resource r : resources) {
             for (Endpoint e : r.items()) {
-                if (e.pathParams().size() != r.depth() + 1) {
+                if (e.pathParams().size() != r.expectedPathParams(e)) {
                     r.remove(e);
                     untested.add(new Untested(e.key(), "path parameters don't line up with resource '" + r.name() + "'"));
                 }

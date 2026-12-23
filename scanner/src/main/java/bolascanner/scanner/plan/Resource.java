@@ -1,5 +1,8 @@
 package bolascanner.scanner.plan;
 
+import bolascanner.scanner.config.ScanConfig;
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.Map;
 import bolascanner.scanner.spec.Endpoint;
 import java.util.ArrayList;
 import java.util.List;
@@ -13,23 +16,60 @@ public final class Resource {
 
     private final String name;
     private final Endpoint create;
+    private final ScanConfig.Existing existing;
     private Resource parent;
     private String idPath;
+    private String idPattern;
     private String markerField;
+    private boolean shared;
+    private Map<String, JsonNode> bodyOverrides = Map.of();
     private final List<Endpoint> items = new ArrayList<>();
     private final List<Endpoint> lists = new ArrayList<>();
 
     Resource(String name, Endpoint create) {
         this.name = name;
         this.create = create;
+        this.existing = null;
+    }
+
+    /** A resource whose test object already exists and is found, not created. */
+    Resource(String name, ScanConfig.Existing existing) {
+        this.name = name;
+        this.create = null;
+        this.existing = existing;
     }
 
     public String name() {
         return name;
     }
 
+    /** The POST that creates objects, or null for an {@link #existing()} resource. */
     public Endpoint create() {
         return create;
+    }
+
+    /** How to find the owner's existing object, or null when the scanner creates one. */
+    public ScanConfig.Existing existing() {
+        return existing;
+    }
+
+    /** Regex extracting the ID from the value at {@link #idPath()}, or null. */
+    public String idPattern() {
+        return idPattern;
+    }
+
+    /** Fixed request body values from the config. */
+    public Map<String, JsonNode> bodyOverrides() {
+        return bodyOverrides;
+    }
+
+    void setBodyOverrides(Map<String, JsonNode> overrides) {
+        this.bodyOverrides = Map.copyOf(overrides);
+    }
+
+    /** Objects are visible to all logged-in users by design. */
+    public boolean shared() {
+        return shared;
     }
 
     public Resource parent() {
@@ -57,7 +97,9 @@ public final class Resource {
     /** All endpoints this resource covers, including its create. */
     public List<Endpoint> allEndpoints() {
         List<Endpoint> all = new ArrayList<>();
-        all.add(create);
+        if (create != null) {
+            all.add(create);
+        }
         all.addAll(items);
         all.addAll(lists);
         return all;
@@ -79,7 +121,20 @@ public final class Resource {
 
     /** Normalized template of one object: "/invoices/{}". */
     String itemPathPattern() {
-        return create.normalizedPath() + "/{}";
+        return create == null ? null : create.normalizedPath() + "/{}";
+    }
+
+    /** Path parameters an item endpoint must have: one per ancestor, plus the ID unless it's in the query. */
+    int expectedPathParams(Endpoint item) {
+        return depth() + (item.idQueryParam() == null ? 1 : 0);
+    }
+
+    void setIdPattern(String idPattern) {
+        this.idPattern = idPattern;
+    }
+
+    void setShared(boolean shared) {
+        this.shared = shared;
     }
 
     void setParent(Resource parent) {

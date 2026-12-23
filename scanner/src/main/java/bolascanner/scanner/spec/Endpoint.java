@@ -12,8 +12,12 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** One operation from the spec: a method on a path template. */
-public record Endpoint(String method, String path, Operation operation, List<Parameter> parameters) {
+/**
+ * One operation from the spec: a method on a path template. {@code idQueryParam} is set when the
+ * object's ID travels in a query parameter instead of the path ("GET /reports?report_id={id}").
+ */
+public record Endpoint(String method, String path, Operation operation, List<Parameter> parameters,
+        String idQueryParam) {
 
     private static final Pattern PATH_PARAM = Pattern.compile("\\{([^}/]+)}");
 
@@ -21,9 +25,18 @@ public record Endpoint(String method, String path, Operation operation, List<Par
         parameters = parameters == null ? List.of() : List.copyOf(parameters);
     }
 
-    /** "GET /invoices/{id}": how endpoints are named in config files and reports. */
+    public Endpoint(String method, String path, Operation operation, List<Parameter> parameters) {
+        this(method, path, operation, parameters, null);
+    }
+
+    /** This endpoint, with the object ID sent as the given query parameter. */
+    public Endpoint withIdQueryParam(String name) {
+        return new Endpoint(method, path, operation, parameters, name);
+    }
+
+    /** "GET /invoices/{id}" or "GET /reports?report_id={id}": how endpoints are named in configs and reports. */
     public String key() {
-        return method + " " + path;
+        return method + " " + path + (idQueryParam == null ? "" : "?" + idQueryParam + "={id}");
     }
 
     /** Path parameter names in the order they appear in the template. */
@@ -86,10 +99,37 @@ public record Endpoint(String method, String path, Operation operation, List<Par
         return Optional.empty();
     }
 
-    /** Required query parameters: the scanner has to send something for these. */
+    /**
+     * The request body example declared on the media type (not the schema), if any: many specs put
+     * a realistic, valid example there.
+     */
+    public Optional<Object> requestBodyExample() {
+        if (operation.getRequestBody() == null || operation.getRequestBody().getContent() == null) {
+            return Optional.empty();
+        }
+        for (Map.Entry<String, MediaType> e : operation.getRequestBody().getContent().entrySet()) {
+            if (!e.getKey().toLowerCase().contains("json")) {
+                continue;
+            }
+            MediaType media = e.getValue();
+            if (media.getExample() != null) {
+                return Optional.of(media.getExample());
+            }
+            if (media.getExamples() != null) {
+                return media.getExamples().values().stream()
+                        .map(ex -> ex.getValue())
+                        .filter(java.util.Objects::nonNull)
+                        .findFirst();
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Required query parameters the scanner must invent values for (the ID parameter excluded). */
     public List<Parameter> requiredQueryParams() {
         return parameters.stream()
                 .filter(p -> "query".equals(p.getIn()) && Boolean.TRUE.equals(p.getRequired()))
+                .filter(p -> !p.getName().equals(idQueryParam))
                 .toList();
     }
 

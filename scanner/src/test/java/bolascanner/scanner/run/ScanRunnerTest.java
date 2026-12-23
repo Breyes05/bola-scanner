@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import bolascanner.scanner.auth.Identity;
+import bolascanner.scanner.config.ConfigLoader;
 import bolascanner.scanner.check.Verdict;
 import bolascanner.scanner.http.ApiClient;
 import bolascanner.scanner.plan.ResourceInference;
@@ -31,12 +32,24 @@ class ScanRunnerTest {
     }
 
     private ScanResult scan(boolean allowWrites) throws Exception {
+        return scan(allowWrites, "");
+    }
+
+    private ScanResult scan(boolean allowWrites, String configYaml) throws Exception {
         ApiSpec spec = ApiSpec.parse(FakeApi.SPEC);
         return new ScanRunner(new ApiClient(api.baseUrl()),
                 Identity.basic(Identity.Role.OWNER, "alice", "a"),
                 Identity.basic(Identity.Role.OTHER, "bob", "b"),
                 allowWrites, msg -> { })
-                .run(new ResourceInference(spec, null).plan());
+                .run(new ResourceInference(spec, new ConfigLoader().parse(configYaml, "test")).plan());
+    }
+
+    private static Verdict verdict(ScanResult result, String resource, String endpoint) {
+        return result.results().stream()
+                .filter(r -> r.resource().equals(resource) && r.endpoint().equals(endpoint))
+                .map(r -> r.classification().verdict())
+                .findFirst().orElseThrow(() -> new AssertionError("no result for " + resource + " " + endpoint
+                        + "; untested: " + result.untested()));
     }
 
     private static Map<String, Verdict> verdicts(ScanResult result) {
@@ -107,6 +120,64 @@ class ScanRunnerTest {
         assertTrue(!verdicts(result).containsKey("DELETE /things/{id}"));
         assertTrue(result.untested().stream().map(Untested::endpoint).toList()
                 .containsAll(java.util.List.of("PUT /things/{id}", "DELETE /things/{id}")));
+    }
+
+    @Test
+    void idInTheQueryString() throws Exception {
+        String config = "resources: {things: {endpoints: [\"GET /lookup?thingId={id}\"]}}";
+        assertEquals(Verdict.SAFE, verdict(scan(false, config), "things", "GET /lookup?thingId={id}"));
+        api.lookupIgnoresOwner = true;
+        assertEquals(Verdict.LEAK, verdict(scan(false, config), "things", "GET /lookup?thingId={id}"));
+    }
+
+    @Test
+    void idPatternExtractsTheIdFromALink() throws Exception {
+        api.idOnlyInLink = true;
+        api.readIgnoresOwner = true;
+        String config = "resources: {things: {id: $.link, idPattern: 'thingId=(\\d+)'}}";
+        assertEquals(Verdict.LEAK, verdict(scan(false, config), "things", "GET /things/{id}"));
+    }
+
+    @Test
+    void existingObjectsAreFoundAndTestedForReadsOnly() throws Exception {
+        api.seed("alice", "alice-private-thing-name");
+        api.readIgnoresOwner = true;
+        api.deleteIgnoresOwner = true;
+        String config = """
+                resources:
+                  mine:
+                    existing: {request: GET /things, id: "$[0].id", marker: "$[0].name"}
+                    endpoints:
+                      - GET /things/{id}
+                      - DELETE /things/{id}
+                """;
+        ScanResult result = scan(true, config);
+        assertEquals(Verdict.LEAK, verdict(result, "mine", "GET /things/{id}"));
+        // The owner's real object must never be deleted: writes are skipped for existing objects.
+        assertTrue(result.untested().stream().anyMatch(u -> u.endpoint().equals("DELETE /things/{id}")
+                && u.reason().contains("existing objects")), result.untested().toString());
+    }
+
+    @Test
+    void existingObjectWithAShortMarkerIsRefused() throws Exception {
+        api.seed("alice", "abc");
+        String config = "resources: {mine: {existing: {request: GET /things, id: \"$[0].id\", marker: \"$[0].name\"}, "
+                + "endpoints: [\"GET /things/{id}\"]}}";
+        ScanResult result = scan(false, config);
+        assertTrue(result.untested().stream().anyMatch(u -> u.reason().contains("too short")), result.untested().toString());
+    }
+
+    @Test
+    void sharedResourcesExpectOtherUsersButNotAnonymous() throws Exception {
+        api.readIgnoresOwner = true;
+        api.listIgnoresOwner = true;
+        String config = "resources: {things: {shared: true}}";
+        ScanResult result = scan(false, config);
+        assertEquals(Verdict.SAFE, verdict(result, "things", "GET /things/{id}"));
+        assertEquals(Verdict.SAFE, verdict(result, "things", "GET /things"));
+
+        api.readIsPublic = true;
+        assertEquals(Verdict.LEAK, verdict(scan(false, config), "things", "GET /things/{id}"));
     }
 
     @Test

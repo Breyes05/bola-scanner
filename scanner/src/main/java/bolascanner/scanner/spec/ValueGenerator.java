@@ -34,9 +34,24 @@ public final class ValueGenerator {
 
     /** A value for {@code schema}, with {@code marker} placed in {@code markerField} when given. */
     public JsonNode body(Schema<?> schema, String markerField, String marker) {
-        JsonNode value = generate(schema, 0);
-        if (markerField != null && value instanceof ObjectNode object) {
-            object.put(markerField, marker);
+        return body(schema, null, Map.of(), markerField, marker);
+    }
+
+    /**
+     * A request body: the spec's example when it's an object (it's usually realistic and valid), else a
+     * value generated from the schema. Then fixed {@code overrides} from the config are applied, then
+     * the marker.
+     */
+    public JsonNode body(Schema<?> schema, Object example, Map<String, JsonNode> overrides, String markerField,
+            String marker) {
+        // swagger-parser hands examples over as Maps or as Jackson nodes, depending on the spec version.
+        JsonNode fromExample = example == null ? null : mapper.valueToTree(example);
+        JsonNode value = fromExample != null && fromExample.isObject() ? fromExample.deepCopy() : generate(schema, 0);
+        if (value instanceof ObjectNode object) {
+            overrides.forEach((k, v) -> object.set(k, v.deepCopy()));
+            if (markerField != null) {
+                object.put(markerField, marker);
+            }
         }
         return value;
     }

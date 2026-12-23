@@ -135,6 +135,43 @@ class ResourceInferenceTest {
     }
 
     @Test
+    void queryIdEndpointsSharedAndExistingResourcesFromConfig() {
+        ScanConfig config = new ConfigLoader().parse("""
+                resources:
+                  invoices:
+                    shared: true
+                    idPattern: 'id=(\\d+)'
+                    endpoints:
+                      - GET /safe/invoices?id={id}
+                  mine:
+                    existing: {request: GET /safe/invoices, id: "$[0].id", marker: "$[0].description"}
+                    endpoints:
+                      - GET /safe/invoices/{id}
+                """, "test");
+        ScanPlan plan = new ResourceInference(vulnerableApp(), config).plan();
+        Resource invoices = byName(plan).get("invoices");
+        assertTrue(invoices.shared());
+        assertEquals("id=(\\d+)", invoices.idPattern());
+        assertTrue(keys(invoices.items()).contains("GET /safe/invoices?id={id}"), keys(invoices.items()).toString());
+
+        Resource mine = byName(plan).get("mine");
+        assertNull(mine.create());
+        assertEquals("GET /safe/invoices", mine.existing().request());
+        assertEquals(List.of("GET /safe/invoices/{id}"), keys(mine.items()));
+    }
+
+    @Test
+    void newSettingsAreValidated() {
+        ApiSpec spec = vulnerableApp();
+        assertThrows(IllegalArgumentException.class, () -> new ResourceInference(spec, new ConfigLoader().parse(
+                "resources: {x: {create: POST /invoices, existing: {request: GET /invoices, id: $.id, marker: $.m}}}", "t")).plan());
+        assertThrows(IllegalArgumentException.class, () -> new ResourceInference(spec, new ConfigLoader().parse(
+                "resources: {invoices: {idPattern: 'no-group'}}", "t")).plan());
+        assertThrows(IllegalArgumentException.class, () -> new ResourceInference(spec, new ConfigLoader().parse(
+                "resources: {invoices: {endpoints: [\"GET /invoices?x=1\"]}}", "t")).plan());
+    }
+
+    @Test
     void namesComeFromLiteralSegments() {
         assertEquals("projects/notes", ResourceInference.nameFor("/projects/{projectId}/notes"));
         assertEquals("api/v1/users", ResourceInference.nameFor("/api/v1/users"));

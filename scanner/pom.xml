@@ -6,7 +6,7 @@
 
     <groupId>bolascanner</groupId>
     <artifactId>scanner</artifactId>
-    <version>0.2.0</version>
+    <version>1.0.0</version>
     <name>bola-scanner</name>
     <description>Black-box scanner for broken object level authorization (BOLA / IDOR)</description>
 

@@ -47,6 +47,10 @@ final class FakeApi implements AutoCloseable {
                 delete:
                   parameters: [{name: id, in: path, required: true, schema: {type: integer}}]
                   responses: {'204': {description: deleted}}
+              /lookup:
+                get:
+                  parameters: [{name: thingId, in: query, required: true, schema: {type: integer}}]
+                  responses: {'200': {description: ok}}
             components:
               schemas:
                 ThingRequest:
@@ -68,6 +72,10 @@ final class FakeApi implements AutoCloseable {
     boolean updateLiesAboutStatus;
     /** Create returns no body, only a Location header. */
     boolean idOnlyInLocation;
+    /** Create returns only {"link": "/lookup?thingId=7"}. */
+    boolean idOnlyInLink;
+    /** GET /lookup?thingId= skips the ownership check. */
+    boolean lookupIgnoresOwner;
 
     private record Thing(String id, String owner, String name) {
     }
@@ -80,6 +88,7 @@ final class FakeApi implements AutoCloseable {
     FakeApi() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/things", this::handle);
+        server.createContext("/lookup", this::lookup);
         server.start();
     }
 
@@ -90,6 +99,31 @@ final class FakeApi implements AutoCloseable {
     @Override
     public void close() {
         server.stop(0);
+    }
+
+    /** Adds an object directly, as if the owner had created it some other way. Returns its ID. */
+    String seed(String owner, String name) {
+        Thing t = new Thing(String.valueOf(ids.incrementAndGet()), owner, name);
+        things.put(t.id(), t);
+        return t.id();
+    }
+
+    private void lookup(HttpExchange ex) throws IOException {
+        try (ex) {
+            String user = user(ex);
+            if (user == null) {
+                send(ex, 401, "{\"error\":\"login required\"}");
+                return;
+            }
+            String query = ex.getRequestURI().getQuery();
+            String id = query != null && query.startsWith("thingId=") ? query.substring("thingId=".length()) : null;
+            Thing t = id == null ? null : things.get(id);
+            if (t != null && (t.owner().equals(user) || lookupIgnoresOwner)) {
+                send(ex, 200, toJson(t).toString());
+            } else {
+                deny(ex);
+            }
+        }
     }
 
     private void handle(HttpExchange ex) throws IOException {
@@ -107,7 +141,9 @@ final class FakeApi implements AutoCloseable {
                 JsonNode body = json.readTree(ex.getRequestBody());
                 Thing t = new Thing(String.valueOf(ids.incrementAndGet()), user, body.path("name").asText());
                 things.put(t.id(), t);
-                if (idOnlyInLocation) {
+                if (idOnlyInLink) {
+                    send(ex, 201, "{\"link\": \"/lookup?thingId=" + t.id() + "\"}");
+                } else if (idOnlyInLocation) {
                     ex.getResponseHeaders().add("Location", "/things/" + t.id());
                     send(ex, 201, "");
                 } else {
