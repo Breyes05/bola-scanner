@@ -1,5 +1,7 @@
 # bola-scanner
 
+[![CI](https://github.com/Breyes05/bola-scanner/actions/workflows/ci.yml/badge.svg)](https://github.com/Breyes05/bola-scanner/actions/workflows/ci.yml)
+
 A command-line tool that answers one question about an API: **can user B get to user A's data?**
 
 Give it an OpenAPI spec and two test accounts. It creates objects as the first user, then tries to
@@ -22,7 +24,9 @@ invoices
 ```
 
 **Benchmark:** against the bundled vulnerable app, it finds **4 of 4** planted flaws with **0 false
-alarms** in 13 checks, and reports all 13 SAFE once the flaws are fixed (`scripts/e2e.sh`).
+alarms** in 13 checks, and reports all 13 SAFE once the flaws are fixed (`scripts/e2e.sh`, run on
+every push). Results on real APIs, and what they taught me, are in the
+[write-up](docs/WRITEUP.md).
 
 ## How it decides
 
@@ -107,7 +111,31 @@ scripts/e2e.sh
 | `--config FILE` | bola.yml, see below |
 | `--allow-writes` | include PUT/PATCH/DELETE and nested-create tests |
 | `--json FILE` | also write a machine-readable report |
+| `--sarif FILE` | also write SARIF 2.1.0 for GitHub code scanning |
 | `-v` | log every request to stderr |
+
+### In GitHub Actions
+
+Run it against a disposable deployment of your API (for example, one started in an earlier step):
+
+```yaml
+- uses: Breyes05/bola-scanner@main
+  id: bola
+  with:
+    config: bola.yml              # or spec / base-url / owner / other
+    owner: ${{ secrets.BOLA_OWNER }}   # user:password
+    other: ${{ secrets.BOLA_OTHER }}
+    allow-writes: "true"          # only against a throwaway environment
+- uses: github/codeql-action/upload-sarif@v4   # findings in the Security tab
+  if: always()
+  with:
+    sarif_file: ${{ steps.bola.outputs.sarif }}
+```
+
+The step fails on a leak (`fail-on-leak: "false"` to only report), and always fails if the scan
+couldn't run. Outputs: `exit-code`, `leaks`, `json`, `sarif`. This repo's own
+[CI](.github/workflows/ci.yml) uses the action against the vulnerable app and checks it finds
+exactly the 4 planted flaws.
 
 ### Config file
 
@@ -156,8 +184,10 @@ scanner/          the CLI (Java 21, no Spring): spec → plan → scan → repor
   check/          the decision tables
   report/         text and JSON output
 vulnerable-app/   Spring Boot 3.5 target with planted flaws and correct twins
-examples/         config for scanning the vulnerable app
+examples/         configs for the vulnerable app, job-tracker and OWASP crAPI
 scripts/e2e.sh    benchmark: planted flaws must be found exactly
+action.yml        reusable GitHub Action
+docs/WRITEUP.md   the write-up: design, results on real APIs, lessons
 ```
 
 ### The vulnerable app
@@ -201,4 +231,5 @@ instead of trusting status codes, and reports what it couldn't test.
 1. ~~Weekend test: one app, one flaw, hardcoded scanner~~
 2. ~~OpenAPI specs, edit/delete/list/nested checks, JWT login, config file, JSON report~~
 3. Flag Spring endpoints with no visible ownership check (static analysis)
-4. Results on crAPI and a real app, GitHub Action (SARIF), write-up
+4. Results on crAPI and a real app, GitHub Action (SARIF), write-up (in progress: CI, the Action,
+   SARIF and the write-up are done; the crAPI follow-up scan is next)
