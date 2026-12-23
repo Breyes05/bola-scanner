@@ -1,0 +1,5 @@
+# Planted flaws in vulnerable-app, as "CHECK METHOD PATH". The benchmark requires exactly these.
+DELETE DELETE /invoices/{id}
+LIST GET /invoices
+READ GET /invoices/{id}
+READ GET /projects/{projectId}/notes/{noteId}

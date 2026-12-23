@@ -1,0 +1,17 @@
+# Baseline: the scanner as-is against OWASP crAPI v1.1.6 (docker compose, http://localhost:8888).
+# No hints about where the flaws are: only how to log in.
+#
+#   java -jar scanner/target/bola-scanner.jar --config examples/crapi/baseline.bola.yml --allow-writes
+
+target: http://localhost:8888
+spec: crapi-openapi-spec.json
+
+auth:
+  login:
+    request: POST /identity/api/auth/login
+    body: {"email": "{username}", "password": "{password}"}
+    token: $.token
+
+users:
+  owner: {username: alice@bola.test, password: "${CRAPI_ALICE_PASSWORD:-Alice!Pass123}"}
+  other: {username: bob@bola.test, password: "${CRAPI_BOB_PASSWORD:-Bob!Pass123}"}

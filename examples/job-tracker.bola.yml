@@ -1,0 +1,22 @@
+# Scans a LOCAL copy of job-tracker (FastAPI + Postgres): https://github.com/Breyes05/job-tracker
+# Never point write tests at the live deployment.
+#
+#   java -jar scanner/target/bola-scanner.jar --config examples/job-tracker.bola.yml --allow-writes
+
+target: http://localhost:8001
+spec: http://localhost:8001/openapi.json
+
+auth:
+  login:
+    request: POST /auth/login
+    format: form                     # FastAPI's OAuth2PasswordRequestForm
+    token: $.access_token
+
+users:
+  owner: {username: alice@example.com, password: "${JT_ALICE_PASSWORD:-alice-password-123}"}
+  other: {username: bob@example.com, password: "${JT_BOB_PASSWORD:-bob-password-123}"}
+
+resources:
+  applications:
+    endpoints:
+      - GET /applications/export     # CSV of the caller's applications: a list endpoint in disguise

@@ -1,0 +1,27 @@
+# Scans the bundled vulnerable app, logging in with JWTs.
+#   java -jar scanner/target/bola-scanner.jar --config examples/vulnerable-app.bola.yml --allow-writes
+
+target: http://localhost:8080
+spec: http://localhost:8080/v3/api-docs
+
+auth:
+  login:
+    request: POST /auth/login
+    body: {"username": "{username}", "password": "{password}"}
+    token: $.token
+    header: "Authorization: Bearer {token}"
+
+users:
+  # Demo passwords as fallbacks; in CI set ALICE_PASSWORD / BOB_PASSWORD from secrets.
+  owner: {username: alice, password: "${ALICE_PASSWORD:-alice-password}"}
+  other: {username: bob, password: "${BOB_PASSWORD:-bob-password}"}
+
+resources:
+  # /safe/invoices has no POST of its own: its objects are the ones POST /invoices creates.
+  # Conventions can't know that, so link them here.
+  invoices:
+    endpoints:
+      - GET /safe/invoices
+      - GET /safe/invoices/{id}
+      - PUT /safe/invoices/{id}
+      - DELETE /safe/invoices/{id}
