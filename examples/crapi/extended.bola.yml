@@ -1,0 +1,50 @@
+# Follow-up: the same crAPI scan, plus what a person who knows the API would tell the scanner.
+# The features used (shared, existing, query-string IDs, idPattern, body) are general; the values are crAPI's.
+#
+# Setup: the owner must have registered the vehicle from their welcome email (VIN + pincode in MailHog,
+# http://localhost:8025). Then:
+#   CRAPI_ALICE_VIN=... java -jar scanner/target/bola-scanner.jar --config examples/crapi/extended.bola.yml --allow-writes
+
+target: http://localhost:8888
+spec: crapi-openapi-spec.json
+
+auth:
+  login:
+    request: POST /identity/api/auth/login
+    body: {"email": "{username}", "password": "{password}"}
+    token: $.token
+
+users:
+  owner: {username: alice@bola.test, password: "${CRAPI_ALICE_PASSWORD:-Alice!Pass123}"}
+  other: {username: bob@bola.test, password: "${CRAPI_BOB_PASSWORD:-Bob!Pass123}"}
+
+resources:
+  # Forum posts and the product catalog are meant to be seen by every logged-in user.
+  community/api/v2/community/posts:
+    shared: true
+  workshop/api/shop/products:
+    shared: true
+
+  # Vehicles are added with a code sent by email, so the scanner can't create one: it tests the
+  # owner's existing vehicle. The marker is the vehicle's latitude, i.e. the owner's location.
+  vehicles:
+    existing:
+      request: GET /identity/api/v2/vehicle/vehicles
+      id: "$[0].uuid"
+      marker: "$[0].vehicleLocation.latitude"
+    endpoints:
+      - GET /identity/api/v2/vehicle/{vehicleId}/location
+
+  # Service requests to a mechanic. The new report's ID only appears inside a link in the response,
+  # and reports are read back with the ID in the query string.
+  # Not reached in the published scan: the spec's example callback URL (mechanic_api) points at
+  # localhost:8000, which doesn't resolve inside crAPI's Docker deployment, so the create fails with
+  # "Could not connect to mechanic api". The scanner reports both endpoints as not tested.
+  mechanic-reports:
+    create: POST /workshop/api/merchant/contact_mechanic
+    markerField: problem_details
+    idPattern: 'report_id=(\d+)'
+    body:
+      vin: "${CRAPI_ALICE_VIN}"
+    endpoints:
+      - GET /workshop/api/mechanic/mechanic_report?report_id={id}
