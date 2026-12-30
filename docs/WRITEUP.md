@@ -115,7 +115,17 @@ list endpoint. Two endpoints, `GET /applications/{id}/history` and
 `POST /applications/{id}/follow-up`, were reported as **not tested**. They hang off an application
 but aren't the application itself, and conventions don't cover that pattern.
 
-The more useful result was that **the scanner initially didn't work at all.** Every request failed
+Since then the scanner runs in job-tracker's CI on every push, as a `security-scan` job that
+starts the real Docker Compose stack and registers two throwaway users. To check it would actually
+stop a bug, I opened a [demo pull request](https://github.com/Breyes05/job-tracker/pull/18) that
+looks like a harmless refactor: the single-application endpoint loads the row by ID and silently
+drops the ownership check. The build went red. The scanner flagged exactly that endpoint, with
+the other four still safe, gave a curl command that reproduced it, and raised a high-severity
+alert in the repository's Security tab. The unit test for that case failed too. The two run
+independently, so a bug like this has to get past both.
+
+The scan's first run against job-tracker taught me something else: **the scanner initially didn't
+work at all.** Every request failed
 with `400 Invalid HTTP request received`. Java's HTTP client tries to upgrade plain `http://`
 connections to HTTP/2. Spring's server ignores the attempt; Uvicorn, the server under most FastAPI
 apps, rejects it. My benchmark could never have caught that. The fix was one line, pinning HTTP/1.1,

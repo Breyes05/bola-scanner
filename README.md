@@ -28,7 +28,7 @@ owner's own latitude.*
 | target | what it shows |
 |---|---|
 | bundled vulnerable app | **4 of 4** planted flaws found, **0 false alarms** in 13 checks; all 13 SAFE once fixed. Runs on every push. |
-| [job-tracker](https://github.com/Breyes05/job-tracker) (FastAPI) | 5 of 5 checks SAFE. Its first scan exposed two scanner bugs, both fixed. |
+| [job-tracker](https://github.com/Breyes05/job-tracker) (FastAPI) | Runs in its CI on every push (5 of 5 SAFE). A [demo PR](https://github.com/Breyes05/job-tracker/pull/18) that removed one ownership check failed the build, with exactly that endpoint flagged. |
 | [OWASP crAPI](https://github.com/OWASP/crAPI) v1.1.6 | Baseline: 2 flags, both false alarms. With a short config: **the vehicle-location flaw confirmed**, 0 false alarms. |
 
 The [write-up](docs/WRITEUP.md) covers how it works, these results, and what they taught me.
