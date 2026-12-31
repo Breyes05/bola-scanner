@@ -95,8 +95,8 @@ Download the jar from the [latest release](https://github.com/Breyes05/bola-scan
 It needs only Java 21:
 
 ```bash
-curl -LO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar
-curl -LO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar.sha256
+curl -fLO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar
+curl -fLO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar.sha256
 shasum -a 256 -c bola-scanner.jar.sha256      # or sha256sum -c on Linux
 java -jar bola-scanner.jar --help
 ```
