@@ -84,6 +84,7 @@ jobs:
         with:
           config: examples/vulnerable-app.bola.yml
           allow-writes: "true"
+          build-from-source: "true" # test this commit's code, not the last release
           fail-on-leak: "false" # the flaws are planted; the next step checks they were all found
 
       - name: Expect exactly the planted flaws

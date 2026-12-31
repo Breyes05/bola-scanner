@@ -89,9 +89,30 @@ overstated. A config file fixes what conventions get wrong (see below).
 - Secrets never appear in output: proofs use `-u bob` (curl prompts for the password) or
   `$OTHER_AUTHORIZATION`-style shell variables.
 
+## Install
+
+Download the jar from the [latest release](https://github.com/Breyes05/bola-scanner/releases/latest).
+It needs only Java 21:
+
+```bash
+curl -LO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar
+curl -LO https://github.com/Breyes05/bola-scanner/releases/latest/download/bola-scanner.jar.sha256
+shasum -a 256 -c bola-scanner.jar.sha256      # or sha256sum -c on Linux
+java -jar bola-scanner.jar --help
+```
+
+Every release jar is built by [CI](.github/workflows/release.yml) from the tagged commit, with tests,
+and carries a signed build-provenance attestation. To confirm a jar came from this repository:
+`gh attestation verify bola-scanner.jar --repo Breyes05/bola-scanner`.
+
+To build it yourself instead: `cd scanner && mvn package` (needs Maven), which produces
+`scanner/target/bola-scanner.jar`.
+
 ## Run it
 
-Requires Java 21 and Maven.
+The commands below build from source so they can also start the bundled vulnerable app (Java 21 and
+Maven). With a downloaded jar, use `java -jar bola-scanner.jar` in place of
+`java -jar scanner/target/bola-scanner.jar`.
 
 ```bash
 (cd vulnerable-app && mvn package) && (cd scanner && mvn package)
@@ -143,8 +164,9 @@ Run it against a disposable deployment of your API, for example one started in a
     sarif_file: ${{ steps.bola.outputs.sarif }}
 ```
 
-The step fails on a leak (set `fail-on-leak: "false"` to only report), and always fails if the scan
-couldn't run. Outputs: `exit-code`, `leaks`, `json`, `sarif`. A summary of the leaks appears on the
+The Action downloads the release jar matching its version and verifies its checksum, so it only
+needs Java (set `build-from-source: "true"` to compile instead). The step fails on a leak (set
+`fail-on-leak: "false"` to only report), and always fails if the scan couldn't run. Outputs: `exit-code`, `leaks`, `json`, `sarif`. A summary of the leaks appears on the
 run's page. This repo's own [CI](.github/workflows/ci.yml) runs the action against the vulnerable
 app and checks it finds exactly the 4 planted flaws.
 

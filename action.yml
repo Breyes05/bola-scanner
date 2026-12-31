@@ -44,9 +44,13 @@ inputs:
     description: Extra command-line arguments, separated by spaces.
     required: false
   java-version:
-    description: Java version used to build and run the scanner (21 or newer).
+    description: Java version used to run the scanner (21 or newer).
     required: false
     default: "21"
+  build-from-source:
+    description: Build the scanner from this action's source instead of downloading the released jar.
+    required: false
+    default: "false"
 
 outputs:
   exit-code:
@@ -71,9 +75,38 @@ runs:
         distribution: temurin
         java-version: ${{ inputs.java-version }}
 
-    - name: Build bola-scanner
+    - name: Get bola-scanner
       shell: bash
-      run: mvn -q -B -DskipTests -f "$GITHUB_ACTION_PATH/scanner/pom.xml" package
+      env:
+        BUILD_FROM_SOURCE: ${{ inputs.build-from-source }}
+      run: |
+        pom="$GITHUB_ACTION_PATH/scanner/pom.xml"
+        version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' "$pom" | head -1)
+        jar="$RUNNER_TEMP/bola-scanner-$version.jar"
+        repo="${GITHUB_ACTION_REPOSITORY:-Breyes05/bola-scanner}"
+        url="https://github.com/$repo/releases/download/v$version/bola-scanner.jar"
+
+        build() {
+          echo "Building bola-scanner $version from source"
+          mvn -q -B -DskipTests -f "$pom" package
+          cp "$GITHUB_ACTION_PATH/scanner/target/bola-scanner.jar" "$jar"
+        }
+
+        if [[ "$BUILD_FROM_SOURCE" == "true" ]]; then
+          build
+        elif curl -fsSL -o "$jar" "$url" && curl -fsSL -o "$jar.sha256" "$url.sha256"; then
+          expected=$(cut -d' ' -f1 "$jar.sha256")
+          actual=$(sha256sum "$jar" | cut -d' ' -f1)
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::checksum mismatch for $url (expected $expected, got $actual)"
+            exit 1
+          fi
+          echo "Downloaded bola-scanner $version (sha256 $actual)"
+        else
+          echo "::notice::No released jar for v$version; building from source instead."
+          build
+        fi
+        echo "BOLA_JAR=$jar" >> "$GITHUB_ENV"
 
     - name: Scan
       id: scan
@@ -108,7 +141,7 @@ runs:
         fi
 
         set +e
-        java -jar "$GITHUB_ACTION_PATH/scanner/target/bola-scanner.jar" "${args[@]}" | tee bola-output.txt
+        java -jar "$BOLA_JAR" "${args[@]}" | tee bola-output.txt
         code=${PIPESTATUS[0]}
         set -e
 

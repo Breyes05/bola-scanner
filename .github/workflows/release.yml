@@ -1,0 +1,72 @@
+name: Release
+
+# Builds bola-scanner.jar from a version tag and attaches it to that tag's GitHub Release, with a
+# SHA-256 checksum and a signed build-provenance attestation. Users can then run the scanner with
+# only Java installed, and the GitHub Action downloads the jar instead of building it.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and attach a jar to, e.g. v1.0.0
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  jar:
+    name: Build and attach the jar
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # create the release and upload assets
+      id-token: write       # sign the provenance attestation
+      attestations: write   # store it
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Check the tag matches the project version
+        working-directory: scanner
+        run: |
+          version=$(mvn -q -B help:evaluate -Dexpression=project.version -DforceStdout)
+          if [[ "v$version" != "$TAG" ]]; then
+            echo "::error::tag $TAG doesn't match scanner/pom.xml version $version"
+            exit 1
+          fi
+
+      - name: Test and build
+        working-directory: scanner
+        run: mvn -B verify
+
+      - name: Package with checksum
+        run: |
+          mkdir dist
+          cp scanner/target/bola-scanner.jar dist/
+          cd dist
+          sha256sum bola-scanner.jar > bola-scanner.jar.sha256
+          cat bola-scanner.jar.sha256
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/bola-scanner.jar
+
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --title "bola-scanner ${TAG#v}" --generate-notes
+          fi
+          gh release upload "$TAG" dist/bola-scanner.jar dist/bola-scanner.jar.sha256 --clobber
